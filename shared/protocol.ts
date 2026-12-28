@@ -4,7 +4,7 @@ export type Phase = 'lobby' | 'question' | 'results' | 'final';
 
 export interface GameSettings {
   rounds: 5 | 10 | 15 | 20;
-  secondsPerRound: 10 | 15 | 20 | 30;
+  secondsPerRound: 5 | 10 | 15 | 20 | 30;
   difficulty: Difficulty;
   operations: Operation[];
 }
@@ -46,6 +46,7 @@ export interface RoomView {
   question: QuestionView | null;
   results: AnswerResult[] | null;
   roundWinnerId: string | null;
+  nextRoundAt: number | null;
 }
 
 export interface ClientToServerEvents {
@@ -72,7 +73,7 @@ export interface Ack {
 
 export const DEFAULT_SETTINGS: GameSettings = {
   rounds: 10,
-  secondsPerRound: 20,
+  secondsPerRound: 10,
   difficulty: 'medium',
   operations: ['addition', 'subtraction', 'multiplication', 'division'],
 };

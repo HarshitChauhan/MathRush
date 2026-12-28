@@ -15,6 +15,7 @@ import type {
   ServerToClientEvents,
 } from '../shared/protocol.js';
 import { generateQuestion, scoreGuess } from './game.js';
+import path from 'node:path';
 
 interface Player {
   id: string;
@@ -38,6 +39,7 @@ interface Room {
   question: { text: string; answer: number; endsAt: number } | null;
   results: AnswerResult[] | null;
   roundWinnerId: string | null;
+  nextRoundAt: number | null;
   timer: NodeJS.Timeout | null;
   nextRoundTimer: NodeJS.Timeout | null;
   cleanupTimer: NodeJS.Timeout | null;
@@ -45,7 +47,9 @@ interface Room {
 
 const app = express();
 const httpServer = createServer(app);
-const allowedOrigins = (process.env.CLIENT_ORIGIN ?? 'http://localhost:5173').split(',');
+const allowedOrigins = (process.env.CLIENT_ORIGIN ?? 'http://localhost:3001').split(',')
+  .map(origin => origin.trim())
+  .filter(Boolean);
 function isLocalViteOrigin(origin: string): boolean {
   try {
     const url = new URL(origin);
@@ -79,7 +83,7 @@ function ackError(ack: Ack, error: string): void {
 
 function sanitizeSettings(input: GameSettings): GameSettings | null {
   const rounds = [5, 10, 15, 20].includes(input?.rounds) ? input.rounds : null;
-  const secondsPerRound = [10, 15, 20, 30].includes(input?.secondsPerRound) ? input.secondsPerRound : null;
+  const secondsPerRound = [5, 10, 15, 20, 30].includes(input?.secondsPerRound) ? input.secondsPerRound : null;
   const difficulty: Difficulty | null = ['easy', 'medium', 'hard'].includes(input?.difficulty) ? input.difficulty : null;
   const validOperations: Operation[] = ['addition', 'subtraction', 'multiplication', 'division'];
   const operations = Array.isArray(input?.operations)
@@ -119,6 +123,7 @@ function publicRoom(room: Room): RoomView {
     question: question ? { ...question } : null,
     results: room.phase === 'results' || room.phase === 'final' ? room.results : null,
     roundWinnerId: room.phase === 'results' || room.phase === 'final' ? room.roundWinnerId : null,
+    nextRoundAt: room.nextRoundAt,
   };
 }
 
@@ -185,12 +190,14 @@ function finishRound(room: Room): void {
     : results.find((result) => result.difference === closest)?.playerId ?? null;
   room.results = results;
   room.phase = room.round >= room.settings.rounds ? 'final' : 'results';
+  const nextRoundAt = room.phase === 'results' ? Date.now() + 6000 : null;
+  room.nextRoundAt = nextRoundAt;
   broadcast(room);
 
-  if (room.phase === 'results') {
+  if (nextRoundAt !== null) {
     room.nextRoundTimer = setTimeout(() => {
       if (rooms.get(room.code) === room && room.phase === 'results') startRound(room);
-    }, 6000);
+    }, Math.max(0, nextRoundAt - Date.now()));
   } else {
     room.cleanupTimer = setTimeout(() => removeRoom(room), 5 * 60 * 1000);
   }
@@ -201,6 +208,7 @@ function startRound(room: Room): void {
   resetGuesses(room);
   room.results = null;
   room.roundWinnerId = null;
+  room.nextRoundAt = null;
   const generated = generateQuestion(room.settings.difficulty, room.settings.operations);
   const endsAt = Date.now() + room.settings.secondsPerRound * 1000;
   room.question = { ...generated, endsAt };
@@ -253,6 +261,7 @@ io.on('connection', (socket) => {
       question: null,
       results: null,
       roundWinnerId: null,
+      nextRoundAt: null,
       timer: null,
       nextRoundTimer: null,
       cleanupTimer: null,
@@ -359,6 +368,7 @@ io.on('connection', (socket) => {
     room.question = null;
     room.results = null;
     room.roundWinnerId = null;
+    room.nextRoundAt = null;
     room.phase = 'lobby';
     for (const participant of room.players.values()) {
       participant.score = 0;
@@ -401,7 +411,16 @@ io.on('connection', (socket) => {
   });
 });
 
+const rootDir = process.cwd();
+const distPath = path.join(rootDir, 'dist');
+
+app.use(express.static(distPath));
+
+app.get('/{*path}', (_req, res) => {
+  res.sendFile(path.join(distPath, 'index.html'));
+});
+
 const port = Number(process.env.PORT ?? 3001);
 httpServer.listen(port, '0.0.0.0', () => {
-  console.log(`MathRush server listening on http://localhost:${port}`);
+  console.log(`MathRush server listening on ${port}`);
 });

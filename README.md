@@ -29,8 +29,9 @@ The build creates the static client in `dist/` and the TypeScript server in `dis
 ## Game rules
 
 - A room supports up to 12 players and needs at least 2 connected players to start.
-- The host chooses 5, 10, 15, or 20 rounds; a 10, 15, 20, or 30 second timer; difficulty; and one or more operations.
-- The server generates each question, owns the countdown, accepts one answer per player, and calculates all scores. During a round, other players' guesses and the correct answer are not sent to clients.
+- The host chooses 5, 10, 15, or 20 rounds; a 5, 10, 15, 20, or 30 second timer; difficulty; and one or more operations.
+- The server generates each question, owns the countdown, accepts one answer per player, and calculates all scores. During a round, other players' guesses and the correct answer are not sent to clients. Round results show a synchronized countdown to the next question.
+- After the final round, non-host players can return to the same room and wait there while the host decides whether to start another game.
 - Points use the accuracy formula `round(max(0, 1 - |guess - answer| / max(|answer|, 1)) * 1000)`. Missing answers score zero.
 - The server keeps rooms in memory. Reconnecting players can restore their session; rooms with no connected players are cleaned up after 90 seconds, and finished games expire after 5 minutes.
 

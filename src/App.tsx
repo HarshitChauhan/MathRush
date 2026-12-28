@@ -85,6 +85,8 @@ function App() {
   const [settings, setSettings] = useState<GameSettings>(DEFAULT_SETTINGS);
   const [answer, setAnswer] = useState('');
   const [timeLeft, setTimeLeft] = useState(0);
+  const [nextRoundTimeLeft, setNextRoundTimeLeft] = useState(0);
+  const [waitingForReplay, setWaitingForReplay] = useState(false);
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
@@ -141,6 +143,7 @@ function App() {
     connectionSocket.on('connect_error', onConnectError);
     connectionSocket.on('roomState', (nextRoom) => {
       setRoom(nextRoom);
+      if (nextRoom.phase === 'lobby') setWaitingForReplay(false);
       setError('');
       if (previousPhase.current !== nextRoom.phase) {
         if (nextRoom.phase === 'question') playSound(540);
@@ -186,10 +189,25 @@ function App() {
   }, [room?.question?.endsAt, room?.phase]);
 
   useEffect(() => {
-    if (room?.phase === 'question' && room.players.find((player) => player.id === playerId)?.submitted === false) {
-      inputRef.current?.focus();
+    if (!room?.nextRoundAt || room.phase !== 'results') {
+      setNextRoundTimeLeft(0);
+      return;
     }
-  }, [room?.phase, room?.question?.round, playerId, room?.players]);
+    const update = () => setNextRoundTimeLeft(Math.max(0, Math.ceil((room.nextRoundAt! - Date.now()) / 1000)));
+    update();
+    const interval = window.setInterval(update, 100);
+    return () => window.clearInterval(interval);
+  }, [room?.nextRoundAt, room?.phase]);
+
+  useEffect(() => {
+    if (room?.phase === 'question' && room.players.find((player) => player.id === playerId)?.submitted === false) {
+      inputRef.current?.focus({ preventScroll: true });
+    }
+  }, [room?.phase, room?.question?.round, playerId]);
+
+  useEffect(() => {
+    if (room?.phase === 'question') setAnswer('');
+  }, [room?.phase, room?.question?.round]);
 
   const ownPlayer = room?.players.find((player) => player.id === playerId);
   const orderedPlayers = useMemo(
@@ -268,6 +286,44 @@ function App() {
       }
     }));
   };
+
+  useEffect(() => {
+    if (room?.phase !== 'question' || ownPlayer?.submitted || timeLeft === 0) return;
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      const target = event.target;
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (target instanceof HTMLInputElement || target instanceof HTMLTextAreaElement ||
+          target instanceof HTMLSelectElement || (target instanceof HTMLElement && target.isContentEditable)) return;
+
+      if (event.key === 'Enter' && answer.trim()) {
+        if (target instanceof Element && target.closest('button, a')) return;
+        event.preventDefault();
+        submitAnswer();
+        return;
+      }
+
+      if (/^\d$/.test(event.key)) {
+        event.preventDefault();
+        setAnswer((current) => current + event.key);
+      } else if ((event.key === '.' || event.key === ',') && !answer.includes('.')) {
+        event.preventDefault();
+        setAnswer((current) => current.includes('.') ? current : `${current}.`);
+      } else if (event.key === '-' && !answer) {
+        event.preventDefault();
+        setAnswer('-');
+      } else if (event.key === 'Backspace') {
+        event.preventDefault();
+        if (answer) setAnswer((current) => current.slice(0, -1));
+      } else {
+        return;
+      }
+
+      inputRef.current?.focus({ preventScroll: true });
+    };
+
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [answer, ownPlayer?.submitted, room?.phase, timeLeft]);
 
   const leaveRoom = () => {
     if (socket?.connected && room) socket.emit('leaveRoom', () => {});
@@ -395,19 +451,19 @@ function App() {
             </section>
             <footer className="landing-footer"><span>© 2026 MathRush</span><span>Made for curious minds <span className="footer-heart">♥</span></span><a href="#how-it-works">How to play <ArrowRight size={13} /></a></footer>
           </motion.div>
-        ) : room.phase === 'lobby' ? (
-          <motion.div className="page-container room-page" key="lobby" initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
+        ) : room.phase === 'lobby' || (room.phase === 'final' && waitingForReplay) ? (
+          <motion.div className="page-container room-page" key={room.phase === 'final' ? 'return-lobby' : 'lobby'} initial={{ opacity: 0, y: 12 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -8 }}>
             <button className="back-link" onClick={leaveRoom}><ArrowLeft size={16} /> Leave room</button>
             <div className="lobby-layout">
               <section className="lobby-main">
                 <div className="section-kicker"><span className="eyebrow-dot" />GAME LOBBY</div>
-                <h1 className="page-title">The game is <span className="highlight-word">almost on.</span></h1>
-                <p className="page-subtitle">Gather your crew. The more minds, the merrier.</p>
+                <h1 className="page-title">{room.phase === 'final' ? <>Back in the <span className="highlight-word">room.</span></> : <>The game is <span className="highlight-word">almost on.</span></>}</h1>
+                <p className="page-subtitle">{room.phase === 'final' ? 'You’re still in the room. The host can start another game whenever they’re ready.' : 'Gather your crew. The more minds, the merrier.'}</p>
                 <div className="room-code-card">
                   <div><span className="field-label">YOUR ROOM CODE</span><div className="room-code">{room.code}</div></div>
                   <button className={`copy-button ${copied ? 'copied' : ''}`} onClick={() => void copyRoomCode()}>{copied ? <Check size={16} /> : <Copy size={16} />}{copied ? 'Copied!' : 'Copy code'}</button>
                 </div>
-                <div className="player-list-head"><div><h2>Players <span className="count-badge">{room.players.length}</span></h2><p>{room.players.filter((player) => player.connected).length} online · up to 12 players</p></div><span className="waiting-indicator"><span />Waiting for players</span></div>
+                <div className="player-list-head"><div><h2>Players <span className="count-badge">{room.players.length}</span></h2><p>{room.players.filter((player) => player.connected).length} online · up to 12 players</p></div><span className="waiting-indicator"><span />{room.phase === 'final' ? 'Waiting for the host' : 'Waiting for players'}</span></div>
                 <div className="lobby-player-grid">
                   {room.players.map((player, index) => <PlayerCard key={player.id} player={player} index={index} />)}
                   {room.players.length < 2 && <div className="waiting-card"><div className="waiting-pulse"><Plus size={20} /></div><div><strong>Your friends go here</strong><span>Share the room code to invite them</span></div><span className="dot-loader"><i /><i /><i /></span></div>}
@@ -415,9 +471,9 @@ function App() {
                 <div className="lobby-tip"><Sparkles size={16} /><span>Tip: The closest answer earns the most points — no need to rush!</span></div>
               </section>
               <aside className="settings-card">
-                <div className="settings-heading"><div className="settings-icon"><Zap size={17} /></div><div><h2>Game settings</h2><span>{ownPlayer?.isHost ? 'Make it your kind of challenge' : 'The host is choosing the challenge'}</span></div></div>
+                <div className="settings-heading"><div className="settings-icon"><Zap size={17} /></div><div><h2>Game settings</h2><span>{room.phase === 'final' ? 'These settings will carry into the next game' : ownPlayer?.isHost ? 'Make it your kind of challenge' : 'The host is choosing the challenge'}</span></div></div>
                 <SettingSelect label="NUMBER OF ROUNDS" value={String(settings.rounds)} disabled={!ownPlayer?.isHost} options={['5', '10', '15', '20']} onChange={(value) => updateSetting('rounds', Number(value) as GameSettings['rounds'])} />
-                <SettingSelect label="TIME PER QUESTION" value={String(settings.secondsPerRound)} suffix="seconds" disabled={!ownPlayer?.isHost} options={['10', '15', '20', '30']} onChange={(value) => updateSetting('secondsPerRound', Number(value) as GameSettings['secondsPerRound'])} />
+                <SettingSelect label="TIME PER QUESTION" value={String(settings.secondsPerRound)} suffix="seconds" disabled={!ownPlayer?.isHost} options={['5', '10', '15', '20', '30']} onChange={(value) => updateSetting('secondsPerRound', Number(value) as GameSettings['secondsPerRound'])} />
                 <div className="setting-group"><span className="field-label">DIFFICULTY</span><div className="difficulty-options">
                   {(['easy', 'medium', 'hard'] as Difficulty[]).map((difficulty) => <button key={difficulty} className={`difficulty-option ${settings.difficulty === difficulty ? 'selected' : ''}`} disabled={!ownPlayer?.isHost} onClick={() => updateSetting('difficulty', difficulty)}><span className={`difficulty-dot ${difficulty}`} />{difficulty[0]!.toUpperCase() + difficulty.slice(1)}</button>)}
                 </div></div>
@@ -449,11 +505,11 @@ function App() {
                   <form className="answer-form" onSubmit={submitAnswer}>
                     <label className="field-label" htmlFor="answer-input">YOUR ANSWER</label>
                     <div className={`answer-input-wrap ${ownPlayer?.submitted ? 'answer-submitted' : ''}`}>
-                      <input ref={inputRef} id="answer-input" type="number" inputMode="decimal" step="any" value={answer} disabled={ownPlayer?.submitted || timeLeft === 0} onChange={(event) => setAnswer(event.target.value)} onKeyDown={handleAnswerKey} placeholder="Type your answer…" />
+                      <input ref={inputRef} id="answer-input" type="number" inputMode="decimal" step="any" autoFocus value={answer} disabled={ownPlayer?.submitted || (timeLeft === 0 && Date.now() >= (room.question?.endsAt ?? 0))} onChange={(event) => setAnswer(event.target.value)} onKeyDown={handleAnswerKey} placeholder="Type your answer…" />
                       {ownPlayer?.submitted && <span className="submitted-check"><Check size={19} /></span>}
                     </div>
                     <button className="primary-button submit-button" type="submit" disabled={ownPlayer?.submitted || timeLeft === 0 || !answer.trim()}>{ownPlayer?.submitted ? <><CheckCircle2 size={18} />Answer locked in</> : <>Lock in answer<Send size={16} /></>}</button>
-                    <p className="answer-hint">{ownPlayer?.submitted ? 'Your answer is in. Good luck!' : 'Press enter to submit · Closest answer wins'}</p>
+                    <p className="answer-hint">{ownPlayer?.submitted ? 'Your answer is in. Good luck!' : 'Start typing to answer · Press enter to submit'}</p>
                     {(error || notice) && <p className={`inline-feedback ${error ? 'error-text' : 'success-text'}`}>{error || notice}</p>}
                   </form>
                 </div>
@@ -471,7 +527,7 @@ function App() {
             <h1 className="page-title results-title">And the answer is…</h1>
             <div className="answer-reveal"><span>{room.question?.text.replace(' = ?', '')}</span><span className="answer-equals">=</span><strong>{formatNumber(room.question?.answer ?? 0)}</strong><span className="answer-reveal-label">THE ANSWER</span></div>
             <div className="results-layout">
-              <section className="results-table-card"><div className="results-table-head"><div><h2>Round recap</h2><span>Here’s how everyone did</span></div><span className="next-round-chip"><span className="live-dot" />Next round in a few seconds</span></div>
+              <section className="results-table-card"><div className="results-table-head"><div><h2>Round recap</h2><span>Here’s how everyone did</span></div><span className="next-round-chip"><span className="live-dot" />{nextRoundTimeLeft > 0 ? `Next round in ${nextRoundTimeLeft}s` : 'Next round starting…'}</span></div>
                 <div className="result-rows">{sortedResults.map((result, index) => {
                   const player = room.players.find((candidate) => candidate.id === result.playerId);
                   return <div key={result.playerId} className={`result-row ${result.playerId === room.roundWinnerId ? 'round-winner' : ''}`}><span className="result-rank">{String(index + 1).padStart(2, '0')}</span><Avatar index={player?.avatar ?? index} size="small" /><span className="result-name">{result.name}{result.playerId === room.roundWinnerId && <span className="closest-badge"><Sparkles size={12} />Closest!</span>}</span><span className="result-guess">{result.guess === null ? <span className="no-guess">No answer</span> : formatNumber(result.guess)}</span><span className="result-diff">{result.difference === null ? '—' : `±${formatNumber(result.difference)}`}</span><span className={`result-points ${result.points === 1000 ? 'perfect-points' : ''}`}>+{result.points.toLocaleString()}<small>pts</small></span></div>;
@@ -491,7 +547,7 @@ function App() {
             <section className="leaderboard-card"><div className="leaderboard-heading"><div><h2>Final leaderboard</h2><span>All {room.players.length} players · {room.settings.rounds} rounds played</span></div><span className="leaderboard-cup"><Medal size={19} /></span></div>
               {orderedPlayers.map((player, index) => <div className={`leaderboard-row ${player.id === playerId ? 'own-leaderboard-row' : ''}`} key={player.id}><span className="leaderboard-place">{String(index + 1).padStart(2, '0')}</span><Avatar index={player.avatar} size="small" /><span className="leaderboard-name">{player.name}{player.id === room.hostId && <Crown size={13} />}{player.id === playerId && <span className="you-tag">YOU</span>}</span><span className="leaderboard-accuracy">{player.correctAnswers} perfect</span><strong>{player.score.toLocaleString()}<small> pts</small></strong></div>)}
             </section>
-            <div className="final-actions">{ownPlayer?.isHost ? <button className="primary-button" onClick={() => { setBusy(true); runAction((ack) => socket?.emit('playAgain', ack)); }} disabled={busy}><Zap size={17} />Play again<ArrowRight size={17} /></button> : <div className="host-wait-message"><Crown size={15} />Waiting for the host to start another game</div>}<button className="secondary-button" onClick={leaveRoom}>Back to home<ArrowLeft size={16} /></button></div>
+            <div className="final-actions">{ownPlayer?.isHost ? <button className="primary-button" onClick={() => { setBusy(true); runAction((ack) => socket?.emit('playAgain', ack)); }} disabled={busy}><Zap size={17} />Play again<ArrowRight size={17} /></button> : <div className="host-wait-message"><Crown size={15} />Waiting for the host to start another game</div>}{ownPlayer?.isHost ? <button className="secondary-button" onClick={leaveRoom}>Back to home<ArrowLeft size={16} /></button> : <button className="secondary-button" onClick={() => setWaitingForReplay(true)}>Return to room<DoorOpen size={16} /></button>}</div>
             {error && <p className="inline-feedback error-text">{error}</p>}
           </motion.div>
         )}
